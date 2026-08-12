@@ -11,8 +11,10 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.web.servlet.ServletComponentScan;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 @EnableLock(type = LockType.REDIS)
+@EnableScheduling
 @ServletComponentScan(basePackages = {"com.lframework.xingyun"})
 @SpringBootApplication(scanBasePackages = {"com.lframework.xingyun"})
 @MapperScan({"com.lframework.xingyun.**.mappers"})
@@ -31,6 +33,7 @@ public class XingYunApiApplication {
           .group("星云ERP")
           .packagesToScan(
               "com.lframework.xingyun.api",
+              "com.lframework.xingyun.ai",
               "com.lframework.xingyun.basedata",
               "com.lframework.xingyun.chart",
               "com.lframework.xingyun.comp",

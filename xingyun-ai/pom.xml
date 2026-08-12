@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <parent>
+        <artifactId>xingyun</artifactId>
+        <groupId>com.lframework</groupId>
+        <version>1.0.0-SNAPSHOT</version>
+        <relativePath>../pom.xml</relativePath>
+    </parent>
+    <modelVersion>4.0.0</modelVersion>
+
+    <artifactId>xingyun-ai</artifactId>
+    <name>【${project.artifactId}】AI 模块</name>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.lframework</groupId>
+            <artifactId>xingyun-core</artifactId>
+        </dependency>
+
+        <!-- 依赖基础数据模块（商品、客户、供应商服务） -->
+        <dependency>
+            <groupId>com.lframework</groupId>
+            <artifactId>xingyun-basedata</artifactId>
+        </dependency>
+
+        <!-- 依赖进销存模块（采购、销售服务） -->
+        <dependency>
+            <groupId>com.lframework</groupId>
+            <artifactId>xingyun-sc</artifactId>
+        </dependency>
+
+        <!-- Spring AI OpenAI Starter -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-starter-model-openai</artifactId>
+        </dependency>
+
+        <!-- Spring AI 向量存储（含 SimpleVectorStore） -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-vector-store</artifactId>
+        </dependency>
+
+        <!-- FastJSON（用于 JSON 序列化） -->
+        <dependency>
+            <groupId>com.alibaba</groupId>
+            <artifactId>fastjson</artifactId>
+            <version>1.2.83</version>
+        </dependency>
+    </dependencies>
+
+</project>

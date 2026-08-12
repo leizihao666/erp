@@ -1,7 +1,7 @@
 CREATE TABLE `base_data_product_code` (
     `id` varchar(32) NOT NULL COMMENT 'ID',
     `product_id` varchar(32) NOT NULL COMMENT '商品ID',
-    `code` varchar(20) NOT NULL COMMENT '编号',
+    `code` varchar(50) NOT NULL COMMENT '编号',
     `is_main` tinyint(1) NOT NULL DEFAULT '0' COMMENT '是否主编号',
     PRIMARY KEY (`id`),
     UNIQUE KEY `product_id` (`product_id`,`code`),

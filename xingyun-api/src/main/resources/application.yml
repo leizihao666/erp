@@ -22,9 +22,7 @@ spring:
       #是否要延迟解析文件
       #resolve-lazily: false
   quartz:
-    jdbc:
-      initialize-schema: never
-    job-store-type: jdbc
+    job-store-type: memory
     wait-for-jobs-to-complete-on-shutdown: true
   #时间格式
   jackson:

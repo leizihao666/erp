@@ -8,6 +8,16 @@ logging:
     org.dromara.warm.flow: DEBUG
 
 spring:
+  # DevTools 热部署配置
+  devtools:
+    restart:
+      enabled: true
+      # 额外监听的路径
+      additional-paths: src/main/java
+      # 排除不需要触发热重启的路径
+      exclude: static/**,public/**,templates/**
+    livereload:
+      enabled: true
   servlet:
     multipart:
       #临时文件路径
@@ -22,9 +32,9 @@ spring:
         master:
           type: com.alibaba.druid.pool.DruidDataSource
           driver-class-name: com.mysql.cj.jdbc.Driver
-          url: jdbc:mysql://127.0.0.1:3306/platform?rewriteBatchedStatements=true&useUnicode=true&characterEncoding=UTF-8&allowMultiQueries=true&useSSL=false&autoReconnect=true&failOverReadOnly=false&serverTimezone=GMT%2B8
+          url: jdbc:mysql://172.30.27.219:3306/platform?rewriteBatchedStatements=true&useUnicode=true&characterEncoding=UTF-8&allowMultiQueries=true&useSSL=false&autoReconnect=true&failOverReadOnly=false&serverTimezone=GMT%2B8
           username: root
-          password: password
+          password: root1234
           druid:
             initial-size: 10
             min-idle: 10
@@ -41,13 +51,13 @@ spring:
   data:
     redis:
       #地址
-      host: 127.0.0.1
+      host: 172.30.27.219
       #端口，默认为6379
       port: 6379
       #数据库
       database: 0
       #密码
-      password: password
+      password:
       #连接超时时间
       timeout: 10s
       lettuce:
@@ -62,10 +72,10 @@ spring:
           max-wait: -1ms
   #RabbitMQ配置
   rabbitmq:
-    addresses: 127.0.0.1:5672             # RabbitMQ集群地址列表，多个地址用逗号分隔
+    addresses: 172.30.27.219:5672             # RabbitMQ集群地址列表，多个地址用逗号分隔
     virtual-host: /
-    username: username
-    password: password
+    username: guest
+    password: guest
     connection-timeout: 60000 # 连接超时时间（毫秒），默认为60000毫秒（60秒）
     ssl:
       enabled: false       # 是否启用SSL，默认为false
@@ -82,6 +92,20 @@ spring:
         acknowledge-mode: AUTO # 消费者确认模式，默认为auto
         retry:
           enabled: false       # 是否启用重试机制，默认为false
+  # AI 配置
+  ai:
+    openai:
+      base-url: http://127.0.0.1:1234
+      api-key: lm-studio
+      # 超时配置（防止 LM Studio 加载慢导致请求卡死）
+      connect-timeout: 60s
+      read-timeout: 120s
+      chat:
+        options:
+          model: google/gemma-4-e4b
+          temperature: 0.7
+          # 限制最大返回 token，防止无限生成
+          max-tokens: 2048
 
 sa-token:
   # 配置 Sa-Token 单独使用的 Redis 连接，将业务和鉴权独立

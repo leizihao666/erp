@@ -40,6 +40,11 @@
 
         <dependency>
             <groupId>com.lframework</groupId>
+            <artifactId>xingyun-ai</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>com.lframework</groupId>
             <artifactId>rabbitmq-starter</artifactId>
             <exclusions>
                 <exclusion>
@@ -47,6 +52,13 @@
                     <artifactId>tools</artifactId>
                 </exclusion>
             </exclusions>
+        </dependency>
+    <!-- Spring Boot DevTools：开发环境热部署 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-devtools</artifactId>
+            <scope>runtime</scope>
+            <optional>true</optional>
         </dependency>
     </dependencies>
 
@@ -58,6 +70,9 @@
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
                     <layout>ZIP</layout>
+                    <excludeDevtools>false</excludeDevtools>
+                    <fork>true</fork>
+                    <addResources>true</addResources>
                 </configuration>
             </plugin>
             <plugin>
