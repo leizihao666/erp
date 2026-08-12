@@ -63,7 +63,7 @@ flowchart LR
 | 能力 | 实际实现路径 | 说明 |
 |------|--------------|------|
 | A. 对话式创建 | `AiChatController.assistant/stream`(pageName=purchase/receive) → `ErpOperationTool.createReceiveSheet` 返回 `@@CONFIRM@@` → 前端展示确认 → `POST /ai/execute` 执行 `doCreateReceiveSheet` → `ReceiveSheetService.create` | 走既有 `@@CONFIRM@@/@@RESULT@@` 确认协议 |
-| B. 表单页辅助填单 | 页面内嵌 `ReceiveSheetAiPanel` → `POST /ai/form/receive/parse` → 返回结构化草稿展示 → `POST /ai/form/receive/commit` → `ReceiveAiFormServiceImpl.commit` 直接创建 | 走 HTTP parse/commit，**不落 Redis**，草稿由前端持有 |
+| B. 表单页辅助填单 | 页面内嵌 `ReceiveSheetAiPanel` → `POST /ai/form/receive/parse`（写 Redis 草稿，返回 draftId）→ 展示结构化草稿 → `POST /ai/form/receive/commit` → 校验草稿可恢复、`ReceiveAiFormServiceImpl.commit` 创建成功后删除草稿 | 走 HTTP parse/commit，**草稿存 Redis**（未确认不落库 + 可恢复） |
 | C. 智能查询 | `assistant/stream` → `ErpQueryTool` 既有查询工具 | 收货单/商品查询复用 |
 
 ### 2.3 与原始方案的差异
@@ -71,7 +71,7 @@ flowchart LR
 | 方案设想 | 实际落地 | 影响 |
 |----------|----------|------|
 | `ReceiveSheetTools`（parseReceiveDraft/commitReceiveDraft 两个 @Tool） | **未单独建工具类**；对话创建走 `ErpOperationTool.createReceiveSheet`（@@CONFIRM@@），表单页走 `ReceiveAiFormController` HTTP parse/commit | 对话式创建更贴近现有确认协议，无需 Redis 草稿 |
-| Redis 草稿 `ai:draft:receive:*` + 30min TTL | `AiDraftStorage` 组件已创建，但 **parse/commit 流程未接入 Redis**（parse 直接返回草稿，commit 直接取请求体草稿） | ⚠️ `AiDraftStorage` 为预留组件，当前走向未使用，无副作用 |
+| Redis 草稿 `ai:draft:receive:*` + 30min TTL | ✅ `AiDraftStorage` 已接入 parse/commit：parse 生成 draftId 并写入 Redis，commit 校验草稿可恢复后以 Redis 数据为准落库、成功后删除草稿 | 已达成「未确认不落库 + 草稿可恢复」 |
 | `AiChatController` 确认分发泛化（按 type 分发） | `buildToolsForPage(pageName)` 按页面隔离工具；`/ai/execute` 依次尝试 `erpOperationTool`→`erpFormTool` | 通过工具隔离替代 type 分发，更轻量 |
 | `AiConfig` 注册 ReceiveSheetTools + 系统提示词 | `AiChatService.buildSystemPrompt(pageName)` 按页面注入收货单规则；工具由 `buildToolsForPage` 组装 | ✅ 等价达成 |
 
@@ -150,7 +150,7 @@ sequenceDiagram
 - [x] `commit` 最终调用 `ReceiveSheetService.create(CreateReceiveSheetVo)`，外包 `@Transactional`。
 - [x] 编译通过。
 
-**⚠️ 已知限制**：require 模式的「明细来自采购订单 + 收货数量≤剩余数量」校验依赖 `purchaseOrderDetailId` 匹配，当前 `resolveDetails` 对 require 模式将 `purchaseOrderDetailId` 置空，校验交由前端 `validData()` 与 `ReceiveSheetService` 兜底，AI 侧未做订单明细级强绑定。
+**已解决**：require 模式在 `commit` 内通过 `requireModeBindOrderDetail` 完成订单明细级强校验——按商品/SKU 匹配采购订单明细并绑定 `purchaseOrderDetailId`，同时校验收货数量 ≤ 剩余收货数量（订单数量 - 已收货数量），不满足则给出明确中文错误。
 
 ### 工作项 3：收货单创建工具（对话式）✅（替代实现）
 
@@ -164,11 +164,11 @@ sequenceDiagram
 - [x] `/ai/execute` 能分发执行 `doCreateReceiveSheet` 并返回 `@@RESULT@@`。
 - [x] 编译通过。
 
-### 工作项 4：草稿存储与页面工具隔离 ⚠️
+### 工作项 4：草稿存储与页面工具隔离 ✅
 
 | 项 | 说明 |
 |----|------|
-| 内容 | `AiDraftStorage`（Redis 草稿带类型前缀 `ai:draft:{type}:{draftId}`、TTL 30min）已创建；`AiChatController.buildToolsForPage(pageName)` 按页面隔离工具 |
+| 内容 | `AiDraftStorage`（Redis 草稿带类型前缀 `ai:draft:{type}:{draftId}`、TTL 30min）已接入 parse/commit；`AiChatController.buildToolsForPage(pageName)` 按页面隔离工具 |
 | 落点 | `memory/AiDraftStorage.java`、`controller/AiChatController.java` |
 
 **检查项**
@@ -176,7 +176,7 @@ sequenceDiagram
 - [x] `buildToolsForPage`：`purchase/receive` → `{erpQueryTool, erpOperationTool}`；`product/info/add` → `{erpQueryTool, erpFormTool}`；默认全部。
 - [x] 商品创建、库存/订单查询等旧流程经 `buildToolsForPage` 回归无破坏。
 - [x] 编译通过。
-- [⚠️] `AiDraftStorage` 当前**未被 parse/commit 流程调用**（parse 直接返回草稿，commit 直接取请求体），为预留组件，无副作用。**建议后续接入 Redis 草稿实现「未确认不落库 + 草稿可恢复」。**
+- [✅] `AiDraftStorage` 已接入 parse/commit 流程：parse 生成 draftId 写入 Redis（`ai:draft:receive:*`），commit 校验草稿可恢复后以 Redis 数据为准落库、成功后删除草稿，实现「未确认不落库 + 草稿可恢复」。
 
 ### 工作项 5：系统提示词 + 页面工具说明 ✅
 
@@ -211,7 +211,7 @@ sequenceDiagram
 
 | 项 | 说明 |
 |----|------|
-| 内容 | `api/ai/index.ts` 新增 `parseReceiveDraft`、`commitReceiveDraft`，并补充类型 `ReceiveSheetAiDraftBo`/`ReceiveSheetAiDetailBo`/`ReceiveSheetAiCommitBo` |
+| 内容 | `api/ai/index.ts` 新增 `parseReceiveDraft`、`commitReceiveDraft`，并补充类型 `ReceiveSheetAiDraftBo`（含 `draftId`）/`ReceiveSheetAiDetailBo`/`ReceiveSheetAiCommitBo` |
 | 落点 | `src/api/ai/index.ts` |
 
 **检查项**
@@ -241,7 +241,7 @@ sequenceDiagram
 **检查项**
 - [x] 两个新增页均可见「AI 辅助填单」按钮。
 - [x] 面板调 `/ai/form/receive/parse` 展示主表 + 明细结构化草稿。
-- [x] 点击「回填表单」调 `/ai/form/receive/commit` 由后端创建，成功后 `@committed` 触发页面关闭并提示（`handleAiCommitted`）。
+- [x] 点击「回填表单」调 `/ai/form/receive/commit`（携带 parse 返回的 `draftId`）由后端创建，成功后 `@committed` 触发页面关闭并提示（`handleAiCommitted`）。
 - [x] un-require 模式另支持 `@@FILL@@` 流式回填：主表字段走白名单校验 + 明细行写入 `tableData` + `calcSum()` 汇总（`aiApplyFill`）。
 - [x] require 模式 `aiApplyFill` 只允许选择采购订单（不允许 AI 篡改仓库/供应商），订单明细带出后应用收货数量。
 - [x] 用户点「保存/审核通过」仍走原生 `create/directApprovePass`，AI 未篡改校验逻辑。
@@ -255,7 +255,7 @@ sequenceDiagram
 |------|------|------|
 | 本地小模型结构化输出畸形 | 模型无法遵循 JSON Schema | `ReceiveAiFormServiceImpl` 手动抽 JSON（`extractJson`）+ 3 次重试，禁止 `.entity()` |
 | 多轮工具调用不稳定 | 模型工具调用后返回空串 | 对话创建走 `@@CONFIRM@@` 拦截，前端确认后直接 `/ai/execute`，不依赖模型二次调用 |
-| require 模式校验复杂 | 明细数量不得超剩余收货量 | commit 内 require 强校验采购订单；明细级校验由前端 `validData()` + `ReceiveSheetService` 兜底 |
+| require 模式校验复杂 | 明细数量不得超剩余收货量 | commit 内 `requireModeBindOrderDetail` 强校验：按商品/SKU 匹配订单明细绑定 `purchaseOrderDetailId`，并校验收货数量 ≤ 剩余数量 |
 | 页面工具暴露过多 | 单页面暴露全部工具易误用 | `buildToolsForPage(pageName)` 按页面隔离工具集 |
 | 名称→ID 解析失败 | 用户描述与主数据不一致 | commit 内模糊匹配 + 明确中文错误；前端允许用户手动修正 |
 | 未确认即落库 | 草稿未经核对直接创建 | 表单页 commit 前展示结构化草稿供核对；对话创建走 `@@CONFIRM@@` |
@@ -267,9 +267,9 @@ sequenceDiagram
 | 工作项 | 后端 | 前端 | 状态 |
 |--------|------|------|------|
 | 1. 收货单 DTO | ✅ `ReceiveSheetAiDraftBo/CommitBo` | — | 已落地 |
-| 2. 智能填单服务 | ✅ `ReceiveAiFormServiceImpl` | — | 已落地 |
+| 2. 智能填单服务 | ✅ `ReceiveAiFormServiceImpl`（含 require 明细级强校验） | — | 已落地 |
 | 3. 收货单创建工具 | ✅ `ErpOperationTool.createReceiveSheet` | — | 已落地（替代实现） |
-| 4. 草稿存储 + 工具隔离 | ⚠️ `AiDraftStorage` 预留未接入；✅ `buildToolsForPage` | — | 部分落地 |
+| 4. 草稿存储 + 工具隔离 | ✅ `AiDraftStorage` 已接入 parse/commit；✅ `buildToolsForPage` | — | 已落地 |
 | 5. 系统提示词 | ✅ `AiChatService.buildSystemPrompt` | — | 已落地 |
 | 6. HTTP 表单接口 | ✅ `ReceiveAiFormController` | — | 已落地 |
 | 7. 前端 API | — | ✅ `api/ai/index.ts` | 已落地 |
@@ -277,5 +277,5 @@ sequenceDiagram
 | 9. 新增页 AI 面板 | — | ✅ `ReceiveSheetAiPanel.vue` + 两页集成 | 已落地 |
 
 ### 遗留项（建议后续迭代）
-- [ ] `AiDraftStorage` 接入 parse/commit 流程，实现「草稿存 Redis + 未确认不落库 + 草稿可恢复」。
-- [ ] require 模式在 `commit` 内完成「明细来自采购订单 + 收货数量≤剩余数量」的订单明细级强校验。
+- [ ] 对话式创建（`ErpOperationTool.createReceiveSheet`）暂未接入 Redis 草稿，仍走 `@@CONFIRM@@` 协议；如需与表单页一致的「草稿可恢复」体验，可后续统一接入 `AiDraftStorage`。
+- [ ] require 模式多 SKU 场景下，AI 明细按商品ID优先匹配订单首条明细；若同一商品含多个可收货 SKU，建议后续支持按 SKU 精确匹配。

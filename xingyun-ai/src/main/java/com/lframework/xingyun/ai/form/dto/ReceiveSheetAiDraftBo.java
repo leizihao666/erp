@@ -14,6 +14,11 @@ public class ReceiveSheetAiDraftBo implements Serializable {
   private static final long serialVersionUID = 1L;
 
   /**
+   * 草稿ID（Redis 草稿存储键的一部分，parse 生成、commit 校验并消费）
+   */
+  private String draftId;
+
+  /**
    * 仓库名称（解析为 scId）
    */
   private String scName;

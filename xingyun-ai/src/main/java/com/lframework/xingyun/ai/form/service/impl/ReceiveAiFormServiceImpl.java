@@ -8,6 +8,7 @@ import com.lframework.starter.common.utils.StringUtil;
 import com.lframework.xingyun.ai.form.dto.ReceiveSheetAiCommitBo;
 import com.lframework.xingyun.ai.form.dto.ReceiveSheetAiDraftBo;
 import com.lframework.xingyun.ai.form.service.ReceiveAiFormService;
+import com.lframework.xingyun.ai.memory.AiDraftStorage;
 import com.lframework.xingyun.basedata.entity.Product;
 import com.lframework.xingyun.basedata.entity.StoreCenter;
 import com.lframework.xingyun.basedata.entity.Supplier;
@@ -34,6 +35,7 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -57,8 +59,13 @@ public class ReceiveAiFormServiceImpl implements ReceiveAiFormService {
   private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
   private static final int MAX_RETRY = 3;
   private static final int MAX_PAGE_SIZE = 20;
+  /**
+   * Redis 草稿类型（ai:draft:{type}:{draftId}）
+   */
+  private static final String DRAFT_TYPE_RECEIVE = "receive";
 
   private final ChatClient.Builder chatClientBuilder;
+  private final AiDraftStorage draftStorage;
   private final StoreCenterService storeCenterService;
   private final SupplierService supplierService;
   private final SysUserService sysUserService;
@@ -71,6 +78,7 @@ public class ReceiveAiFormServiceImpl implements ReceiveAiFormService {
   @Autowired
   public ReceiveAiFormServiceImpl(
       ChatClient.Builder chatClientBuilder,
+      AiDraftStorage draftStorage,
       StoreCenterService storeCenterService,
       SupplierService supplierService,
       SysUserService sysUserService,
@@ -80,6 +88,7 @@ public class ReceiveAiFormServiceImpl implements ReceiveAiFormService {
       PurchaseConfigService purchaseConfigService,
       ReceiveSheetService receiveSheetService) {
     this.chatClientBuilder = chatClientBuilder;
+    this.draftStorage = draftStorage;
     this.storeCenterService = storeCenterService;
     this.supplierService = supplierService;
     this.sysUserService = sysUserService;
@@ -119,6 +128,9 @@ public class ReceiveAiFormServiceImpl implements ReceiveAiFormService {
 
         ReceiveSheetAiDraftBo draft = json.toJavaObject(ReceiveSheetAiDraftBo.class);
         validateDraft(draft);
+        // 生成草稿ID并写入 Redis（带类型前缀 + 30 分钟 TTL），实现「未确认不落库 + 草稿可恢复」
+        draft.setDraftId(UUID.randomUUID().toString().replace("-", ""));
+        draftStorage.save(DRAFT_TYPE_RECEIVE, draft.getDraftId(), JSON.toJSONString(draft));
         return draft;
       } catch (Exception e) {
         if (attempt < MAX_RETRY) {
@@ -135,6 +147,13 @@ public class ReceiveAiFormServiceImpl implements ReceiveAiFormService {
   @Override
   @Transactional(rollbackFor = Exception.class)
   public ReceiveSheetAiCommitBo commit(ReceiveSheetAiDraftBo draft) {
+    // 0. 校验草稿：draftId 必须存在且能在 Redis 中找回（未确认不落库 + 草稿可恢复）
+    ReceiveSheetAiDraftBo stored = restoreDraft(draft);
+    if (stored != null) {
+      // 以 Redis 中保存的草稿为准，防止前端篡改关键字段
+      draft = stored;
+    }
+
     // 1. 根据系统配置获取采购配置（决定是 require 还是 un-require 模式）
     PurchaseConfig purchaseConfig = purchaseConfigService.get();
     Boolean requirePurchase = purchaseConfig.getReceiveRequirePurchase();
@@ -171,11 +190,44 @@ public class ReceiveAiFormServiceImpl implements ReceiveAiFormService {
 
     String sheetId = receiveSheetService.create(vo);
 
-    // 由于 CreateReceiveSheetVo 由 ReceiveSheetServiceImpl 内部生成单号，我们需要从数据库查询返回单号
-    // ReceiveSheet receiveSheet = receiveSheetService.findById(sheetId);
-    // String code = receiveSheet.getCode();
-    // 简化处理：直接返回 ID 作为 code 展示（实际业务中前端可通过 ID 查询详情获取真实单号）
-    return ReceiveSheetAiCommitBo.of(sheetId, sheetId, products.size());
+    // 6. 创建成功后消费（删除）Redis 草稿，避免残留
+    if (StringUtil.isNotBlank(draft.getDraftId())) {
+      draftStorage.delete(DRAFT_TYPE_RECEIVE, draft.getDraftId());
+    }
+
+    // 查询真实单号返回
+    String code = sheetId;
+    try {
+      com.lframework.xingyun.sc.entity.ReceiveSheet sheet = receiveSheetService.getById(sheetId);
+      if (sheet != null && StringUtil.isNotBlank(sheet.getCode())) {
+        code = sheet.getCode();
+      }
+    } catch (Exception e) {
+      log.warn("查询收货单号失败，回退为ID：{}", e.getMessage());
+    }
+    return ReceiveSheetAiCommitBo.of(sheetId, code, products.size());
+  }
+
+  /**
+   * 从 Redis 恢复草稿（校验是否可恢复/未过期）
+   *
+   * @param draft 前端提交的草稿（含 draftId）
+   * @return Redis 中保存的草稿；若 draftId 为空或 Redis 无记录则返回 null
+   */
+  private ReceiveSheetAiDraftBo restoreDraft(ReceiveSheetAiDraftBo draft) {
+    if (StringUtil.isBlank(draft.getDraftId())) {
+      throw new DefaultClientException("缺少草稿ID，请先通过解析接口生成草稿");
+    }
+    String storedJson = draftStorage.get(DRAFT_TYPE_RECEIVE, draft.getDraftId());
+    if (StringUtil.isBlank(storedJson)) {
+      throw new DefaultClientException("草稿不存在或已过期，请重新解析后再提交");
+    }
+    try {
+      return JSON.parseObject(storedJson, ReceiveSheetAiDraftBo.class);
+    } catch (Exception e) {
+      log.error("Redis 草稿反序列化失败，draftId={}", draft.getDraftId(), e);
+      throw new DefaultClientException("草稿数据异常，请重新解析后再提交");
+    }
   }
 
   /**
@@ -339,6 +391,12 @@ public class ReceiveAiFormServiceImpl implements ReceiveAiFormService {
       String purchaseOrderId) {
     List<ReceiveProductVo> result = new ArrayList<>();
 
+    // require 模式：明细必须来自采购订单，先加载订单明细用于匹配与数量校验
+    List<PurchaseOrderDetail> orderDetails = new ArrayList<>();
+    if (Boolean.TRUE.equals(requirePurchase) && StringUtil.isNotBlank(purchaseOrderId)) {
+      orderDetails = purchaseOrderDetailService.getByOrderId(purchaseOrderId);
+    }
+
     for (ReceiveSheetAiDraftBo.Detail d : details) {
       String productText = StringUtil.trim(d.getProductText());
       if (StringUtil.isBlank(productText)) {
@@ -376,11 +434,12 @@ public class ReceiveAiFormServiceImpl implements ReceiveAiFormService {
       rpVo.setReceiveNum(d.getReceiveNum());
       rpVo.setDescription(d.getDescription());
 
-      // require 模式需要从采购订单获取 purchaseOrderDetailId
-      if (Boolean.TRUE.equals(requirePurchase) && StringUtil.isNotBlank(purchaseOrderId)) {
-        // 需要用户在前端手动匹配，这里留空
-        // 前端回填后用户可手动修正
-        rpVo.setPurchaseOrderDetailId(null);
+      // require 模式：绑定采购订单明细并校验数量（明细来自订单 + 收货数量≤剩余数量）
+      if (Boolean.TRUE.equals(requirePurchase)) {
+        if (StringUtil.isBlank(purchaseOrderId)) {
+          throw new DefaultClientException("系统配置为'必须关联采购订单'，请提供采购订单单号");
+        }
+        requireModeBindOrderDetail(d, rpVo, orderDetails);
       }
 
       result.add(rpVo);
@@ -391,6 +450,52 @@ public class ReceiveAiFormServiceImpl implements ReceiveAiFormService {
     }
 
     return result;
+  }
+
+  /**
+   * require 模式：将 AI 明细绑定到采购订单明细，并校验收货数量不超过剩余数量
+   *
+   * @param d             AI 草稿明细
+   * @param rpVo          待构建的收货明细
+   * @param orderDetails  采购订单明细列表
+   */
+  private void requireModeBindOrderDetail(
+      ReceiveSheetAiDraftBo.Detail d,
+      ReceiveProductVo rpVo,
+      List<PurchaseOrderDetail> orderDetails) {
+    // 按商品ID匹配采购订单明细（优先匹配相同商品，普通商品取该商品下的首条订单明细）
+    PurchaseOrderDetail matchedOrderDetail = null;
+    for (PurchaseOrderDetail od : orderDetails) {
+      if (StringUtil.isBlank(od.getProductId())) {
+        continue;
+      }
+      if (od.getProductId().equals(rpVo.getProductId())
+          || (od.getSkuId() != null && od.getSkuId().equals(rpVo.getSkuId()))) {
+        matchedOrderDetail = od;
+        break;
+      }
+    }
+
+    if (matchedOrderDetail == null) {
+      throw new DefaultClientException("商品【" + d.getProductText() + "】不在该采购订单明细中，无法关联采购订单收货");
+    }
+
+    // 绑定订单明细ID与SKU/采购价
+    rpVo.setPurchaseOrderDetailId(matchedOrderDetail.getId());
+    rpVo.setSkuId(matchedOrderDetail.getSkuId());
+    rpVo.setPurchasePrice(matchedOrderDetail.getTaxPrice());
+
+    // 校验收货数量 ≤ 剩余收货数量（订单数量 - 已收货数量）
+    BigDecimal orderNum = matchedOrderDetail.getOrderNum() == null ? BigDecimal.ZERO : matchedOrderDetail.getOrderNum();
+    BigDecimal receivedNum = matchedOrderDetail.getReceiveNum() == null ? BigDecimal.ZERO : matchedOrderDetail.getReceiveNum();
+    BigDecimal remainNum = orderNum.subtract(receivedNum);
+    if (d.getReceiveNum() == null || d.getReceiveNum().compareTo(BigDecimal.ZERO) <= 0) {
+      throw new DefaultClientException("商品【" + d.getProductText() + "】收货数量必须大于 0");
+    }
+    if (d.getReceiveNum().compareTo(remainNum) > 0) {
+      throw new DefaultClientException("商品【" + d.getProductText() + "】收货数量" + d.getReceiveNum()
+          + "超过剩余收货数量" + remainNum + "，请调整后重试");
+    }
   }
 
   /**
